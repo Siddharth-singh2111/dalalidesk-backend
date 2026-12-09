@@ -114,7 +114,7 @@ check(sql(f"select status from notification_outbox where request_id={unlock_id} 
 check(sql(f"select count(*) from notification_outbox where request_id={unlock_id} and kind='decision' and recipient='919999999999'") == "1",
       "requester WhatsApp queued")
 r = staff.get(f"{BASE}/api/notifications")
-check(J(r).get("unread", 0) >= 1 and "unlock approved" in J(r)["items"][0]["title"], "requester in-app notification", J(r))
+check(J(r).get("unread", 0) >= 1 and "unlock approved" in J(r)["items"][0]["title"] and J(r)["items"][0]["outcome"] == "approved", "requester in-app notification", J(r))
 r = staff.get(f"{BASE}/api/approvals/access", params={"record_type": "register_entry", "record_id": old_bill})
 check(J(r).get("edit") == "unlocked", "access now unlocked", J(r))
 r = staff.get(f"{BASE}/api/approvals/unlocked")
@@ -149,7 +149,8 @@ check(r.status_code == 201, "approver adds a note", J(r))
 r = rajesh.get(f"{BASE}/api/approvals", params={"status": "pending"})
 check(any(i["id"] == del_id and i["notes_count"] == 2 for i in J(r)["items"]), "pending list shows notes count", J(r))
 r = rajesh.get(f"{BASE}/api/approvals/{del_id}")
-check(J(r)["original"]["summary"] and isinstance(J(r)["original"]["differences"], list), "detail compares with original", J(r).get("original"))
+check(J(r)["original"]["number"] and J(r)["original"]["label"].startswith("Bill No.") and isinstance(J(r)["original"]["differences"], list)
+      and J(r)["record"]["supplier_name"], "detail: flat record + original", J(r).get("original"))
 r = rajesh.post(f"{BASE}/api/approvals/{del_id}/reject", json={})
 check(r.status_code == 400 and J(r)["code"] == "NOTE_REQUIRED", "reject needs a note", J(r))
 r = rajesh.post(f"{BASE}/api/approvals/{del_id}/approve", json={})
@@ -157,7 +158,7 @@ check(J(r).get("status") == "approved" and J(r)["result"]["trash_id"], "deletion
 check(sql(f"select count(*) from register_entry where id={old_bill}") == "0", "bill really deleted")
 trash_id = J(r)["result"]["trash_id"]
 r = rajesh.get(f"{BASE}/api/trash/{trash_id}")
-check(J(r).get("snapshot", {}).get("record", {}).get("id") == old_bill and J(r).get("requested_by"), "trash keeps the copy", J(r))
+check(J(r).get("snapshot", {}).get("id") == old_bill and J(r)["snapshot"].get("supplier_name") and J(r).get("requested_by"), "trash keeps the copy", J(r))
 r = staff.get(f"{BASE}/api/trash")
 check(r.status_code == 403, "staff cannot open trash", r.status_code)
 # the kept original is now protected

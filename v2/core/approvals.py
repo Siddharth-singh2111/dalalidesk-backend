@@ -895,6 +895,13 @@ SNAPSHOT_CHILDREN = {
 
 
 def snapshot(cur, record_type: str, record_id: int) -> Dict[str, Any]:
+    """Everything needed to read (or rebuild by hand) the deleted entry: entry_json + raw child rows."""
+    flat = entry_json(cur, record_type, record_id) or {}
+    flat["_raw"] = _raw_snapshot(cur, record_type, record_id)
+    return flat
+
+
+def _raw_snapshot(cur, record_type: str, record_id: int) -> Dict[str, Any]:
     cur.execute(f"SELECT row_to_json(t) AS j FROM {record_type} t WHERE id = %s", (record_id,))
     main = (cur.fetchone() or {}).get("j")
     out: Dict[str, Any] = {"record": main, "children": {}}
@@ -1224,11 +1231,12 @@ def serialize(cur, row: Dict[str, Any], viewer: Person, detail: bool = False) ->
         if row.get("original_id"):
             now_sum = record_summary(cur, row["original_type"], row["original_id"])
             cur_sum = record_summary(cur, row["record_type"], row["record_id"]) or summary
-            out["original"] = dict(original or {}, summary=now_sum, gone=now_sum is None,
-                                   differences=[k for k in ("number", "date", "amount", "supplier", "party")
+            shown = now_sum or summary.get("original_at_request") or {}
+            out["original"] = dict(shown, **(original or {}), summary=shown, gone=now_sum is None,
+                                   differences=[k for k in ("date", "amount", "supplier", "party")
                                                 if now_sum and cur_sum.get(k) != now_sum.get(k)])
             if now_sum is None:
-                out["original"]["summary"] = summary.get("original_at_request")
+                out["original"]["link"] = None
         if row["kind"] == "delete":
             kept = _kept_original_for(cur, row["record_type"], row["record_id"])
             out["kept_original_for"] = {"request_id": kept["id"], "label": label_for(kept["record_type"], kept["summary"])} if kept else None
@@ -1243,51 +1251,63 @@ def serialize(cur, row: Dict[str, Any], viewer: Person, detail: bool = False) ->
     return out
 
 
-def record_detail(cur, record_type: str, record_id) -> Optional[Dict[str, Any]]:
-    """The live record in a readable shape (names, numbers) for the approval page preview."""
-    if record_id is None:
+def _rows(cur, sql: str, args) -> List[Dict[str, Any]]:
+    cur.execute(f"SELECT coalesce(json_agg(row_to_json(x)), '[]'::json) AS j FROM ({sql}) x", args)
+    return (cur.fetchone() or {}).get("j") or []
+
+
+def entry_json(cur, record_type: str, record_id) -> Optional[Dict[str, Any]]:
+    """The entry as one flat object with names (supplier_name, party_name, created_by_name, bank_name...)
+    and its child rows — what the approval page and Trash show. None if it is gone."""
+    if record_id is None or record_type not in RECORD_TYPES:
         return None
-    summary = record_summary(cur, record_type, record_id)
-    if summary is None:
+    cur.execute(f"""SELECT row_to_json(t) AS j, s.name AS supplier_name, coalesce(u.full_name, u.username) AS created_by_name
+                      FROM {record_type} t LEFT JOIN supplier s ON s.id = t.supplier_id
+                      LEFT JOIN users u ON u.id = t.created_by WHERE t.id = %s""", (record_id,))
+    row = cur.fetchone()
+    if not row:
         return None
-    out: Dict[str, Any] = {"summary": summary, "label": label_for(record_type, summary)}
+    out = dict(row["j"])
+    out["supplier_name"] = row["supplier_name"]
+    out["created_by_name"] = row["created_by_name"]
+    if record_type in ("register_entry", "memo_entry") and out.get("party_id"):
+        cur.execute("SELECT name FROM party WHERE id = %s", (out["party_id"],))
+        out["party_name"] = (cur.fetchone() or {}).get("name")
     if record_type == "register_entry":
-        cur.execute("""SELECT gr_amount, deduction, status, partial_amount, lr_number, transport_name FROM register_entry WHERE id = %s""",
-                    (record_id,))
-        out["fields"] = cur.fetchone()
-        cur.execute("""SELECT DISTINCT m.memo_number, coalesce(m.is_out_station,false) AS os, m.id FROM memo_bills mb
-                         JOIN memo_entry m ON m.id = mb.memo_id WHERE mb.bill_id = %s""", (record_id,))
-        out["memos"] = [{"label": "Memo No. " + ("OS-" if r["os"] else "") + str(r["memo_number"]),
-                         "link": f"/memo-entry/{r['id']}"} for r in cur.fetchall()]
+        out["memo_bills"] = _rows(cur, """SELECT mb.id, mb.type, mb.amount, m.memo_number, coalesce(m.is_out_station,false) AS is_out_station
+                                            FROM memo_bills mb JOIN memo_entry m ON m.id = mb.memo_id WHERE mb.bill_id = %s ORDER BY mb.id""",
+                                  (record_id,))
+        out["item_entries"] = _rows(cur, "SELECT * FROM item_entry WHERE register_entry_id = %s ORDER BY id", (record_id,))
     elif record_type == "memo_entry":
-        cur.execute("""SELECT memo_type, gr_amount, deduction, discount, other_deduction, rate_difference, less_gst,
-                              less_gst_percentage, commision, additions, notes FROM memo_entry WHERE id = %s""", (record_id,))
-        out["fields"] = cur.fetchone()
-        cur.execute("""SELECT r.bill_number, r.register_date, r.amount, mb.amount AS paid, mb.type, r.id
-                         FROM memo_bills mb JOIN register_entry r ON r.id = mb.bill_id WHERE mb.memo_id = %s ORDER BY mb.id""",
-                    (record_id,))
-        out["bills"] = [{"label": f"Bill No. {r['bill_number']}", "date": parse_day(r["register_date"]).isoformat() if r["register_date"] else None,
-                         "amount": float(r["amount"] or 0), "paid": float(r["paid"] or 0), "type": r["type"],
-                         "link": f"/register-entry/{r['id']}"} for r in cur.fetchall()]
-        cur.execute("""SELECT mp.*, b.name AS bank_name FROM memo_payments mp LEFT JOIN bank b ON b.id = mp.bank_id
-                        WHERE mp.memo_id = %s ORDER BY mp.id""", (record_id,))
-        out["payments"] = [{"bank": p.get("bank_name"), "mode": p.get("payment_mode"), "cheque_number": p.get("cheque_number"),
-                            "date": parse_day(p.get("date")).isoformat() if p.get("date") else None,
-                            "amount": float(p.get("amount") or 0)} for p in cur.fetchall()]
+        out["memo_bills"] = _rows(cur, """SELECT mb.id, mb.bill_id, mb.type, mb.amount, r.bill_number, r.amount AS bill_amount,
+                                                 r.register_date AS bill_date
+                                            FROM memo_bills mb JOIN register_entry r ON r.id = mb.bill_id WHERE mb.memo_id = %s ORDER BY mb.id""",
+                                  (record_id,))
+        out["payment"] = _rows(cur, """SELECT mp.id, mp.amount, mp.cheque_number, mp.cheque_date, mp.payment_mode, mp.bank_id, b.name AS bank_name
+                                         FROM memo_payments mp LEFT JOIN bank b ON b.id = mp.bank_id WHERE mp.memo_id = %s ORDER BY mp.id""",
+                               (record_id,))
+        out["part_payments"] = _rows(cur, "SELECT * FROM part_payments WHERE memo_id = %s ORDER BY id", (record_id,))
+        out["memo_dalali_payments"] = _rows(cur, "SELECT * FROM memo_dalali_payments WHERE memo_id = %s ORDER BY id", (record_id,))
     elif record_type == "dalali_entry":
-        cur.execute("""SELECT d.status, d.invoice_number, d.bill_date, d.gst_rate, d.taxable_amount, d.grand_total,
-                              f.name AS billing_firm FROM dalali_entry d LEFT JOIN firm f ON f.id = d.billing_firm_id WHERE d.id = %s""",
-                    (record_id,))
-        f = cur.fetchone() or {}
-        out["fields"] = {k: (float(v) if hasattr(v, "as_integer_ratio") and not isinstance(v, int) else v) for k, v in f.items()}
-        cur.execute("""SELECT m.memo_number, coalesce(m.is_out_station,false) AS os, m.register_date, m.amount, p.name AS party, m.id
-                         FROM dalali_bills b JOIN memo_entry m ON m.id = b.memo_id LEFT JOIN party p ON p.id = m.party_id
-                        WHERE b.dalali_id = %s ORDER BY m.memo_number""", (record_id,))
-        out["memos"] = [{"label": "Memo No. " + ("OS-" if r["os"] else "") + str(r["memo_number"]),
-                         "date": parse_day(r["register_date"]).isoformat() if r["register_date"] else None,
-                         "amount": float(r["amount"] or 0), "party": r["party"], "link": f"/memo-entry/{r['id']}"}
-                        for r in cur.fetchall()]
+        out["dalali_bills"] = _rows(cur, """SELECT b.id, b.memo_id, m.memo_number, coalesce(m.is_out_station,false) AS is_out_station,
+                                                   m.commision, m.amount, p.name AS party_name
+                                              FROM dalali_bills b JOIN memo_entry m ON m.id = b.memo_id
+                                              LEFT JOIN party p ON p.id = m.party_id WHERE b.dalali_id = %s ORDER BY m.memo_number""",
+                                    (record_id,))
+        out["dalali_sender_payments"] = _rows(cur, """SELECT sp.*, b.name AS bank_name FROM dalali_sender_payments sp
+                                                        LEFT JOIN bank b ON b.id = sp.bank_id WHERE sp.dalali_id = %s ORDER BY sp.id""",
+                                              (record_id,))
+        out["dalali_receiver_payments"] = _rows(cur, """SELECT rp.*, f.name AS firm_name, fb.name AS firm_bank_name
+                                                          FROM dalali_receiver_payments rp LEFT JOIN firm f ON f.id = rp.firm_id
+                                                          LEFT JOIN firm_bank fb ON fb.id = rp.firm_bank_id
+                                                         WHERE rp.dalali_id = %s ORDER BY rp.id""", (record_id,))
+        out["part_dalali"] = _rows(cur, "SELECT * FROM part_dalali WHERE dalali_id = %s ORDER BY id", (record_id,))
+        out["tds_details"] = _rows(cur, "SELECT * FROM tds_details WHERE dalali_id = %s ORDER BY id", (record_id,))
     return json.loads(json.dumps(out, default=str))
+
+
+def record_detail(cur, record_type: str, record_id) -> Optional[Dict[str, Any]]:
+    return entry_json(cur, record_type, record_id)
 
 
 def get_request(person: Person, request_id: int) -> Dict[str, Any]:
@@ -1546,9 +1566,12 @@ def delete_note(person: Person, note_id: int) -> None:
 
 def my_notifications(person: Person, limit: int = 30) -> Dict[str, Any]:
     with tx() as cur:
-        cur.execute("""SELECT * FROM user_notifications WHERE user_id = %s ORDER BY created_at DESC LIMIT %s""",
-                    (person.id, limit))
-        items = [{"id": r["id"], "request_id": r["request_id"], "kind": r["kind"], "title": r["title"], "body": r["body"],
+        cur.execute("""SELECT n.*, r.status AS request_status, r.kind AS request_kind FROM user_notifications n
+                         LEFT JOIN approval_requests r ON r.id = n.request_id
+                        WHERE n.user_id = %s ORDER BY n.created_at DESC LIMIT %s""", (person.id, limit))
+        outcome = {"approved": "approved", "used": "approved", "expired": "approved", "rejected": "rejected", "failed": "failed"}
+        items = [{"id": r["id"], "request_id": r["request_id"], "kind": r["kind"], "request_kind": r["request_kind"],
+                  "outcome": outcome.get(r["request_status"] or ""), "title": r["title"], "body": r["body"],
                   "link": r["link"], "read_at": iso(r["read_at"]), "created_at": iso(r["created_at"])} for r in cur.fetchall()]
         cur.execute("SELECT count(*) AS n FROM user_notifications WHERE user_id = %s AND read_at IS NULL", (person.id,))
         return {"items": items, "unread": int(cur.fetchone()["n"])}
