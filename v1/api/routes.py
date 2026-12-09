@@ -25,6 +25,7 @@ from hca_backend.OCR import parse_register_entry
 from hca_backend.OCR.ocr_queue import OCRQueue
 from hca_backend.background_tasks import _perform_backup
 from hca_backend.utils import table_class_mapper
+from hca_backend.v2.core import approval_guards as ag
 
 # Create the v1 blueprint
 v1_bp = Blueprint("v1", __name__, url_prefix="/api")
@@ -226,10 +227,12 @@ def get_users():
         JSON: A list of all users
     """
     users = User.get_all_users()
-    
+    from hca_backend.v2.core.approvals import whatsapp_by_user
+    numbers = whatsapp_by_user()
+
     return jsonify({
         'status': 'okay',
-        'users': [user.to_dict() for user in users]
+        'users': [dict(user.to_dict(), whatsapp=numbers.get(user.id)) for user in users]
     })
 
 @v1_bp.route('/report_users', methods=['GET'])
@@ -266,9 +269,10 @@ def get_user(user_id):
                 'message': 'User not found'
             }), 404
             
+        from hca_backend.v2.core.approvals import whatsapp_by_user
         return jsonify({
             'status': 'okay',
-            'user': user.to_dict()
+            'user': dict(user.to_dict(), whatsapp=whatsapp_by_user().get(user.id))
         })
     except Exception as e:
         return jsonify({
@@ -301,11 +305,15 @@ def create_user():
             email=data.get('email', ''),
             created_by=current_user_id
         )
-        
+        whatsapp = None
+        if data.get('whatsapp'):
+            from hca_backend.v2.core.approvals import set_user_whatsapp
+            whatsapp = set_user_whatsapp(user.id, data.get('whatsapp'))
+
         return jsonify({
             'status': 'okay',
             'message': 'User created successfully',
-            'user': user.to_dict()
+            'user': dict(user.to_dict(), whatsapp=whatsapp)
         })
     except Exception as e:
         return jsonify({
@@ -351,6 +359,12 @@ def update_user(user_id):
             user.is_active = data['is_active']
         if 'password' in data and data['password']:
             user.password_hash = User.hash_password(data['password'])
+        if 'whatsapp' in data:
+            from hca_backend.v2.core.approvals import normalise_whatsapp, ApprovalError
+            try:
+                normalise_whatsapp(data.get('whatsapp'))
+            except ApprovalError as e:
+                return jsonify(e.body()), e.status
             
         # Get the current user ID
         current_user_id = get_current_user_id()
@@ -359,10 +373,13 @@ def update_user(user_id):
         result = user.update(updated_by=current_user_id)
         
         if result['status'] == 'okay':
+            from hca_backend.v2.core.approvals import set_user_whatsapp, whatsapp_by_user
+            if 'whatsapp' in data:
+                set_user_whatsapp(user.id, data.get('whatsapp'))
             return jsonify({
                 'status': 'okay',
                 'message': 'User updated successfully',
-                'user': user.to_dict()
+                'user': dict(user.to_dict(), whatsapp=whatsapp_by_user().get(user.id))
             })
         else:
             return jsonify(result), 500
@@ -666,6 +683,7 @@ def create_report():
 
 @v1_bp.route('/add/entry', methods=['POST'])
 @jwt_required()
+@ag.create_guard(ag.json_entity)
 def add_entry():
     """Inserts an entry (register, memo, order form, item, or item entry) into the database using provided JSON data."""
     data = request.json
@@ -689,6 +707,7 @@ def add_entry():
 @v1_bp.route('/add/register_entry', methods=['POST'])
 @jwt_required()
 @permission_required('register_entry', 'create')
+@ag.create_guard(ag.fixed('register_entry'))
 def add_register_entry():
     """Inserts a register entry into the database using POST data and returns the insertion result."""
 
@@ -702,6 +721,7 @@ def add_register_entry():
 @v1_bp.route('/add/memo_entry', methods=['POST'])
 @jwt_required()
 @permission_required('memo_entry', 'create')
+@ag.create_guard(ag.fixed('memo_entry'))
 def add_memo_entry():
     """Inserts a memo entry into the database using POST data and returns the insertion result."""
     data = request.json
@@ -722,6 +742,7 @@ def can_add_bills_to_memo(memo_id: int):
 @v1_bp.route('/memo_entry/<int:memo_id>/add_bills', methods=['POST'])
 @jwt_required()
 @permission_required('memo_entry', 'update')
+@ag.edit_guard(ag.fixed('memo_entry'), ag.from_kwarg('memo_id'))
 def add_bills_to_memo(memo_id: int):
     """Controlled memo edit: appends bills to an existing Full memo, growing its amount and recalculating commission."""
     try:
@@ -816,6 +837,7 @@ def get_id(table_name: str, id: int):
 
 @v1_bp.route('/update/<string:table_name>', methods=['POST'])
 @jwt_required()
+@ag.edit_guard(ag.table_kwarg, ag.json_id, ag.json_field('register_date'))
 def update_id(table_name: str):
     """Updates a record in a specified table with provided data and returns the update status in JSON."""
     if request.method == 'POST':
@@ -840,6 +862,7 @@ def update_id(table_name: str):
 
 @v1_bp.route('/delete/<string:table_name>', methods=['POST'])
 @jwt_required()
+@ag.delete_guard(ag.table_kwarg, ag.json_id)
 def delete(table_name: str):
     """Deletes a record from a specified table based on POST data and returns the deletion status."""
     if request.method == 'POST':

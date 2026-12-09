@@ -21,6 +21,7 @@ dalali_bp = Blueprint("dalali", __name__, url_prefix="/api/dalali")
 # Only these people approve dalali entries (owner's decision 2026-10-25:
 # Dhruv, Rajesh and Priyanka). Keep in step with the frontend list in
 # src/config/approvers.ts. Env DALALI_APPROVERS (comma-separated) overrides.
+from hca_backend.v2.core import approval_guards as ag
 import os
 _APPROVERS = {
     u.strip().lower()
@@ -62,6 +63,7 @@ def _entry_json(entry):
 
 @dalali_bp.route("/<int:dalali_id>", methods=["DELETE"])
 @jwt_required()
+@ag.delete_guard(ag.fixed('dalali_entry'), ag.from_kwarg('dalali_id'))
 def delete_dalali(dalali_id):
     """Delete a dalali entry"""
     try:
@@ -143,6 +145,7 @@ def list_dalali():
 
 @dalali_bp.route("/", methods=["POST"])
 @jwt_required()
+@ag.create_guard(ag.fixed('dalali_entry'))
 def create_dalali():
     """Create a new dalali entry"""
     try:
@@ -184,6 +187,7 @@ def create_dalali():
 
 @dalali_bp.route("/<int:dalali_id>", methods=["PUT"])
 @jwt_required()
+@ag.edit_guard(ag.fixed('dalali_entry'), ag.from_kwarg('dalali_id'), ag.json_field('register_date'))
 def update_dalali(dalali_id):
     """Update an existing dalali entry"""
     try:
