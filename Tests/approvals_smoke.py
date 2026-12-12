@@ -68,7 +68,8 @@ old_bill = int(sql("""select r.id from register_entry r where r.status='N' and r
                       and not exists(select 1 from memo_bills mb where mb.bill_id=r.id)
                       and exists (select 1 from register_entry o where o.id<>r.id and o.supplier_id=r.supplier_id and o.party_id=r.party_id)
                       order by r.id desc limit 1"""))
-fresh_bill = int(sql("select id from register_entry where created_at > now()-interval '2 days' and status='N' order by id desc limit 1"))
+fresh_bill = int(sql("select id from register_entry where status='N' order by id desc limit 1"))
+sql(f"update register_entry set created_at = now() where id = {fresh_bill}")  # the copy ages; make one bill "just entered"
 old_memo = int(sql("""select id from memo_entry where created_at < now()-interval '5 days'
                       and not exists (select 1 from dalali_bills b where b.memo_id=memo_entry.id) order by id desc limit 1"""))
 r = staff.get(f"{BASE}/api/approvals/access", params={"record_type": "register_entry", "record_id": old_bill})
@@ -113,6 +114,9 @@ check(sql(f"select status from notification_outbox where request_id={unlock_id} 
       "pending group alert cancelled on decision")
 check(sql(f"select count(*) from notification_outbox where request_id={unlock_id} and kind='decision' and recipient='919999999999'") == "1",
       "requester WhatsApp queued")
+# office number: every later decision goes there, naming the requester
+r = rajesh.put(f"{BASE}/api/approvals/settings", json={"decision_whatsapp": "95321 51391"})
+check(J(r).get("decision_whatsapp") == "919532151391", "office decision number saved", J(r))
 r = staff.get(f"{BASE}/api/notifications")
 check(J(r).get("unread", 0) >= 1 and "unlock approved" in J(r)["items"][0]["title"] and J(r)["items"][0]["outcome"] == "approved", "requester in-app notification", J(r))
 r = staff.get(f"{BASE}/api/approvals/access", params={"record_type": "register_entry", "record_id": old_bill})
@@ -155,6 +159,8 @@ r = rajesh.post(f"{BASE}/api/approvals/{del_id}/reject", json={})
 check(r.status_code == 400 and J(r)["code"] == "NOTE_REQUIRED", "reject needs a note", J(r))
 r = rajesh.post(f"{BASE}/api/approvals/{del_id}/approve", json={})
 check(J(r).get("status") == "approved" and J(r)["result"]["trash_id"], "deletion approved", J(r))
+check(sql(f"select count(*) from notification_outbox where request_id={del_id} and kind='decision' and recipient='919532151391' and body like '*Suraksha Paswan — %'") == "1",
+      "decision went to the office number, naming the requester")
 check(sql(f"select count(*) from register_entry where id={old_bill}") == "0", "bill really deleted")
 trash_id = J(r)["result"]["trash_id"]
 r = rajesh.get(f"{BASE}/api/trash/{trash_id}")

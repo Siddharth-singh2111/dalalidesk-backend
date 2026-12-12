@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 INSERT INTO app_settings (key, value) VALUES
   ('notify_group', ''),             -- WhatsApp group JID for new requests + 9 pm summary
   ('notify_enabled', 'false'),      -- master switch for WhatsApp (outbox rows are only written when true)
-  ('requester_whatsapp', 'true'),   -- private WhatsApp to the requester on a decision
+  ('requester_whatsapp', 'true'),   -- WhatsApp on a decision (to decision_whatsapp, else the requester's own number)
+  ('decision_whatsapp', ''),        -- one office number that gets EVERY staff decision (owner 2026-12-12)
   ('summary_pdf', 'true'),          -- 9 pm summary to the group
   ('frontend_base_url', '')         -- e.g. https://dm-agency-frontend.vercel.app
 ON CONFLICT (key) DO NOTHING;

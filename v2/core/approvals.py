@@ -405,7 +405,7 @@ def delete_blocker(cur, record_type: str, record_id: int, summary: Dict[str, Any
 # settings
 # ---------------------------------------------------------------------------
 
-SETTING_KEYS = ("notify_group", "notify_enabled", "requester_whatsapp", "summary_pdf", "frontend_base_url")
+SETTING_KEYS = ("notify_group", "notify_enabled", "requester_whatsapp", "decision_whatsapp", "summary_pdf", "frontend_base_url")
 _BOOL_KEYS = {"notify_enabled", "requester_whatsapp", "summary_pdf"}
 JID_RE = re.compile(r"[0-9]{5,24}(-[0-9]{5,24})?@g\.us")
 NUMBER_RE = re.compile(r"[0-9]{8,15}")
@@ -435,6 +435,8 @@ def save_settings(person: Person, changes: Dict[str, Any]) -> Dict[str, Any]:
             continue
         if key in _BOOL_KEYS:
             clean[key] = "true" if value in (True, "true", "1", 1) else "false"
+        elif key == "decision_whatsapp":
+            clean[key] = normalise_whatsapp(value) or ""
         elif key == "notify_group":
             value = (value or "").strip()
             if value and not JID_RE.fullmatch(value):
@@ -591,11 +593,18 @@ def _tell_requester(cur, req: Dict[str, Any], decider: Optional[Person]) -> None
     cfg = settings(cur)
     if not (cfg.get("notify_enabled") and cfg.get("requester_whatsapp")):
         return
-    cur.execute("SELECT whatsapp FROM users WHERE id = %s", (requester.id,))
-    number = (cur.fetchone() or {}).get("whatsapp")
+    # Owner 2026-12-12: every staff decision goes to ONE office WhatsApp (decision_whatsapp),
+    # whoever asked; the message names the person. Without it, the requester's own number.
+    office = cfg.get("decision_whatsapp")
+    if office:
+        number = office
+        text = f"*{requester.name} — {title}*\n{body}"
+    else:
+        cur.execute("SELECT whatsapp FROM users WHERE id = %s", (requester.id,))
+        number = (cur.fetchone() or {}).get("whatsapp")
+        text = f"*{title}*\n{body}"
     if not number:
         return
-    text = f"*{title}*\n{body}"
     base = _base_url(cfg)
     if base:
         text += f"\nOpen: {base}{link}"
