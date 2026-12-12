@@ -116,9 +116,22 @@ app.register_blueprint(reports_bp)
 app.register_blueprint(dashboard_bp)
 app.register_blueprint(supplier_bp)
 app.register_blueprint(dispatch_bp)
+# Dec 2026: approvals (unlock / deletion / previous-year entry requests), notifications, Trash
+from hca_backend.v2.api.approvals import approvals_bp, notifications_bp, trash_bp
+app.register_blueprint(approvals_bp)
+app.register_blueprint(notifications_bp)
+app.register_blueprint(trash_bp)
 # Initialize scheduler
 scheduler = BackgroundScheduler(daemon=True, timezone=pytz.timezone("Asia/Kolkata"))
 scheduler.add_job(func=_perform_backup, trigger="interval", hours=24)
+# Dec 2026: 9 pm approvals summary (3 lines + PDF) for the DM Agency approval group.
+# 21:05 IST, plus a catch-up shortly after boot (it only runs 21:00-midnight; the outbox
+# dedupe key makes repeats — e.g. one per gunicorn worker — no-ops).
+from hca_backend.v2.reports.approvals_summary import scheduled_run as _approvals_summary
+from datetime import datetime as _dt, timedelta as _td
+scheduler.add_job(func=_approvals_summary, trigger="cron", hour=21, minute=5, id="approvals_summary")
+scheduler.add_job(func=_approvals_summary, trigger="date", run_date=_dt.now(pytz.timezone("Asia/Kolkata")) + _td(seconds=60),
+                  id="approvals_summary_catchup")
 scheduler.start()
 
 # Shut down the scheduler when exiting the app

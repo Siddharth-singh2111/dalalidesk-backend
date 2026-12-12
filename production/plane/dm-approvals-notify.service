@@ -1,0 +1,14 @@
+[Unit]
+Description=DM approvals: send queued WhatsApp messages from DM's droplet via OpenClaw
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/dm-approvals-notify/dm_notify_deliver.py
+TimeoutStartSec=15min
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

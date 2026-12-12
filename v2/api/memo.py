@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from hca_backend.API_Database.retrieve_memo_dalali import calculate_commission, get_commission_rate
 from hca_backend.Exceptions import DataError
 from hca_backend.v1.api.routes import permission_required
+from hca_backend.v2.core import approval_guards as ag
 
 memo_bp = Blueprint("memo", __name__, url_prefix="/api/memo")
 
@@ -32,6 +33,7 @@ def get_memo(memo_id):
 @memo_bp.route("/", methods=["POST"])
 @jwt_required()
 @permission_required("memo_entry", "create")
+@ag.create_guard(ag.fixed('memo_entry'))
 def create_memo():
     try:
         # Validate incoming data with Pydantic
@@ -51,6 +53,7 @@ def create_memo():
 @memo_bp.route("/<int:memo_id>", methods=["DELETE"])
 @jwt_required()
 @permission_required("memo_entry", "delete")
+@ag.delete_guard(ag.fixed('memo_entry'), ag.from_kwarg('memo_id'))
 def delete_memo(memo_id):
     success, message = MemoService.delete_memo(memo_id)
     if success:
@@ -125,6 +128,7 @@ def _memo_edit(memo_id: int, dry_run: bool):
 @memo_bp.route("/<int:memo_id>", methods=["PUT"])
 @jwt_required()
 @permission_required("memo_entry", "update")
+@ag.edit_guard(ag.fixed('memo_entry'), ag.from_kwarg('memo_id'), ag.json_field('register_date'))
 def edit_memo_route(memo_id):
     return _memo_edit(memo_id, dry_run=False)
 
@@ -132,6 +136,7 @@ def edit_memo_route(memo_id):
 @memo_bp.route("/<int:memo_id>/preview", methods=["POST"])
 @jwt_required()
 @permission_required("memo_entry", "update")
+@ag.edit_guard(ag.fixed('memo_entry'), ag.from_kwarg('memo_id'), ag.json_field('register_date'), consume=False)
 def preview_memo_edit(memo_id):
     return _memo_edit(memo_id, dry_run=True)
 
